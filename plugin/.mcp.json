@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "perhaps": { "command": "perhaps", "args": ["mcp"] }
+  }
+}

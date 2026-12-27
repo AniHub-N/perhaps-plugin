@@ -1,0 +1,72 @@
+#!/bin/sh
+# Runs `perhaps <args>` for a Claude Code hook, and never gets in the way of a prompt.
+#
+# hooks.json calls it as:  sh "${CLAUDE_PLUGIN_ROOT}/bin/perhaps-hook" hook --plugin
+# (Claude Code runs hooks in sh on macOS and Linux, and in Git Bash on Windows; Perhaps needs git.)
+#
+# - Finds perhaps on PATH, then where the installer puts it, so a VS Code that hasn't been restarted
+#   since the install still works.
+# - Not found: logs one line to .perhaps/hook.log (only in repos Perhaps already maps) and exits 0.
+# - Crashes: the error goes to .perhaps/hook.log, never to Claude Code.
+# - `perhaps listen` exits 2 with a message for Claude on stderr: passed through, unless it's a usage
+#   error from an older perhaps that doesn't know `listen`. Every other command always exits 0, so a
+#   hook can never block a prompt.
+
+DIR="${CLAUDE_PROJECT_DIR:-$PWD}/.perhaps"
+LOG="$DIR/hook.log"
+
+log() {
+  [ -d "$DIR" ] || return 0          # never create .perhaps in a repo Perhaps doesn't map
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+find_perhaps() {
+  p="$(command -v perhaps 2>/dev/null)" && [ -n "$p" ] && { echo "$p"; return 0; }
+  for c in "${PERHAPS_BIN_DIR:-}/perhaps" "$HOME/.local/bin/perhaps" "$HOME/.local/bin/perhaps.exe"; do
+    [ -x "$c" ] && { echo "$c"; return 0; }
+  done
+  if [ -n "${LOCALAPPDATA:-}" ]; then               # Windows (Git Bash)
+    la="$LOCALAPPDATA"
+    command -v cygpath >/dev/null 2>&1 && la="$(cygpath -u "$LOCALAPPDATA")"
+    [ -x "$la/Perhaps/bin/perhaps.exe" ] && { echo "$la/Perhaps/bin/perhaps.exe"; return 0; }
+  fi
+  return 1
+}
+
+EXE="$(find_perhaps)" || {
+  log "perhaps-hook: the perhaps command wasn't found. Fully quit and reopen VS Code, or run the Perhaps installer again."
+  cat >/dev/null 2>&1 || true        # read the payload, so Claude Code never waits on the pipe
+  exit 0
+}
+
+ERR="$(mktemp "${TMPDIR:-/tmp}/perhaps-hook.XXXXXX" 2>/dev/null)" || ERR=""
+if [ -n "$ERR" ]; then
+  "$EXE" "$@" 2>"$ERR"
+  status=$?
+else
+  "$EXE" "$@" 2>/dev/null
+  status=$?
+fi
+
+finish() {   # finish <exit code> <relay stderr: 1|0>
+  if [ -n "$ERR" ]; then
+    if [ "$2" = 1 ]; then cat "$ERR" >&2
+    elif [ -s "$ERR" ] && [ -d "$DIR" ]; then cat "$ERR" >> "$LOG" 2>/dev/null || true
+    fi
+    rm -f "$ERR"
+  fi
+  exit "$1"
+}
+
+case $status in
+  0) finish 0 0 ;;
+  2) # Only `listen` may hand Claude a message. Anything else exiting 2 would block the user's prompt.
+     [ "${1:-}" = listen ] || { log "perhaps-hook: \`perhaps $*\` exited 2; ignored so it can't block a prompt."; finish 0 0; }
+     if [ -n "$ERR" ] && head -c 6 "$ERR" | grep -q '^usage:'; then
+       log "perhaps-hook: this perhaps doesn't know \`$*\`, so it's older than the plugin. Run the Perhaps installer again."
+       finish 0 0
+     fi
+     finish 2 1 ;;
+  *) log "perhaps-hook: \`perhaps $*\` stopped with exit code $status (details below). Run: perhaps doctor"
+     finish 0 0 ;;
+esac

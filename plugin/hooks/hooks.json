@@ -1,0 +1,11 @@
+{
+  "description": "After each task in a mapped repo, check the change against the map in the background, and take prompts sent from the map. Every hook goes through bin/perhaps-hook, so a missing or broken perhaps never blocks a prompt.",
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/perhaps-hook\" hook --plugin --plugin-root \"${CLAUDE_PLUGIN_ROOT}\"", "timeout": 15 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/perhaps-hook\" hook --plugin", "timeout": 30 }] }],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/perhaps-hook\" hook --plugin", "timeout": 30 }] },
+      { "hooks": [{ "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/bin/perhaps-hook\" listen", "asyncRewake": true, "timeout": 86400 }] }
+    ]
+  }
+}
