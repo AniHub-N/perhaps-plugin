@@ -76,10 +76,19 @@ say "This is $OS on $CPU: installing $ASSET."
 have git || say "Note: Perhaps needs git to map a repo, and git isn't installed. Install it before you use Perhaps."
 
 # --- 2. remove an older Python install (the zip / uv one), so two copies don't fight ----------------
-if have uv && uv tool list 2>/dev/null | grep -q '^perhaps '; then
-  step "Removing the older Python version of Perhaps"
-  uv tool uninstall perhaps >/dev/null 2>&1 || say "Couldn't remove it; run later: uv tool uninstall perhaps"
-fi
+# Best-effort: whatever uv says or does, the install carries on.
+# >>> remove_old_uv
+remove_old_uv() {
+  if ! have uv; then say "No uv on this machine, so no older Python install to remove."; return 0; fi
+  # A half-removed uv install doesn't appear in the list; uv only warns about it.
+  if ! uv tool list 2>&1 | grep -qE '^perhaps |`perhaps`'; then say "No older uv install of Perhaps found."; return 0; fi
+  step "Removing the older Python version of Perhaps (uv)"
+  if uv tool uninstall perhaps >/dev/null 2>&1; then say "Removed it."
+  else say "Couldn't remove the older uv install. Carrying on; to remove it later run: uv tool uninstall perhaps"; fi
+  return 0
+}
+# <<< remove_old_uv
+remove_old_uv || true
 
 # --- 3. download --------------------------------------------------------------------------------------
 step "Downloading $ASSET"

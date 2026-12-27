@@ -13,6 +13,59 @@
 #   $env:PERHAPS_NO_PATH_CHANGE = "1"    don't change your user PATH
 #   $env:PERHAPS_DOWNLOAD_BASE = "URL"   download from there (for testing a build before it's released)
 
+# >>> helpers
+# Windows PowerShell 5.1 turns anything a program writes to stderr into a fatal error while
+# $ErrorActionPreference is "Stop", even with 2>$null. These run a program with that switched off,
+# return its output as plain text, and leave its exit code in $LASTEXITCODE.
+function Invoke-Quiet {
+    $cmd = $args[0]
+    $rest = @($args | Select-Object -Skip 1)   # always an array: a lone string would be splatted letter by letter
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { $out = @(& $cmd @rest 2>&1 | ForEach-Object { "$_" }) }
+    catch { $out = @("$_"); $global:LASTEXITCODE = 1 }
+    finally { $ErrorActionPreference = $old }
+    return $out
+}
+function Invoke-StdOut {   # stdout only, for JSON
+    $cmd = $args[0]
+    $rest = @($args | Select-Object -Skip 1)   # always an array: a lone string would be splatted letter by letter
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { $out = @(& $cmd @rest 2>$null | ForEach-Object { "$_" }) }
+    catch { $out = @(); $global:LASTEXITCODE = 1 }
+    finally { $ErrorActionPreference = $old }
+    return $out
+}
+
+# Claude Code's marketplaces, one object each. Windows PowerShell 5.1's ConvertFrom-Json returns a
+# JSON array as a single object, so it's unrolled here; nothing on failure.
+function Get-Marketplaces($claude) {
+    try {
+        $json = (Invoke-StdOut $claude plugin marketplace list --json) -join "`n"
+        if (-not $json.Trim()) { return @() }
+        return @($json | ConvertFrom-Json | ForEach-Object { $_ })
+    } catch { return @() }
+}
+
+# An older Python install (the zip / uv one) would fight the new binary. Removing it is best-effort:
+# whatever uv says or does, the install carries on.
+function Remove-OldUvInstall {
+    try {
+        if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+            Write-Host "No uv on this machine, so no older Python install to remove."; return
+        }
+        # A half-removed uv install doesn't appear in the list; uv only warns about it.
+        $list = (Invoke-Quiet uv tool list) -join "`n"
+        if ($list -notmatch '(?m)^perhaps |`perhaps`') { Write-Host "No older uv install of Perhaps found."; return }
+        Write-Host "`n==> Removing the older Python version of Perhaps (uv)"
+        $out = (Invoke-Quiet uv tool uninstall perhaps) -join " "
+        if ($LASTEXITCODE -eq 0) { Write-Host "Removed it." }
+        else { Write-Host "Couldn't remove the older uv install ($out). Carrying on; to remove it later, close VS Code and run:  uv tool uninstall perhaps" }
+    } catch {
+        Write-Host "Skipped removing an older uv install ($_). Carrying on."
+    }
+}
+# <<< helpers
+
 # Everything is inside a function so a failure returns instead of closing the window (`irm | iex`
 # runs in your own PowerShell session).
 function Install-Perhaps {
@@ -51,16 +104,7 @@ function Install-Perhaps {
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
     # --- 2. remove an older Python install (the zip / uv one), so two copies don't fight ----------
-    if (Get-Command uv -ErrorAction SilentlyContinue) {
-        $uvTools = (& uv tool list 2>$null) -join "`n"
-        if ($uvTools -match "(?m)^perhaps ") {
-            Step "Removing the older Python version of Perhaps"
-            & uv tool uninstall perhaps 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "Couldn't remove it (it may be running). Close VS Code, then run:  uv tool uninstall perhaps"
-            }
-        }
-    }
+    Remove-OldUvInstall
 
     # --- 3. download ------------------------------------------------------------------------------
     Step "Downloading $asset"
@@ -96,23 +140,32 @@ function Install-Perhaps {
 
     # --- 4. check it runs -------------------------------------------------------------------------
     Step "Checking the perhaps command"
-    $version = (& $exe --version 2>&1) -join " "
+    $version = (Invoke-Quiet $exe --version) -join " "
     if ($LASTEXITCODE -ne 0) {
         Fail "perhaps.exe didn't start: $version. Your antivirus may have blocked it; allow $exe and try again." "& `"$exe`" --version"
     }
     Write-Host "Installed $version at $exe"
 
     # --- 5. PATH ----------------------------------------------------------------------------------
-    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-    $parts = @($userPath -split ";" | Where-Object { $_ })
-    if ($env:PERHAPS_NO_PATH_CHANGE -ne "1" -and -not ($parts | Where-Object { $_.TrimEnd("\") -ieq $binDir.TrimEnd("\") })) {
-        Step "Adding $binDir to your PATH"
-        [Environment]::SetEnvironmentVariable("Path", (@($parts) + $binDir) -join ";", "User")
-        Write-Host "Added it to your user PATH."
+    # First in the user PATH, so an older perhaps (a uv copy that couldn't be removed, say) never wins.
+    if ($env:PERHAPS_NO_PATH_CHANGE -ne "1") {
+        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $parts = @($userPath -split ";" | Where-Object { $_ })
+        $ours = { $_.TrimEnd("\") -ieq $binDir.TrimEnd("\") }
+        $wasThere = @($parts | Where-Object $ours).Count -gt 0
+        $newPath = (@($binDir) + @($parts | Where-Object { -not (& $ours) })) -join ";"
+        if ($newPath -ne $userPath) {
+            Step "Putting $binDir first in your PATH"
+            [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+            if ($wasThere) { Write-Host "Moved it to the front of your user PATH." } else { Write-Host "Added it to your user PATH." }
+        }
     }
-    if (-not (($env:Path -split ";") | Where-Object { $_.TrimEnd("\") -ieq $binDir.TrimEnd("\") })) {
-        $env:Path = "$binDir;$env:Path"
-    }
+    $env:Path = (@($binDir) + @(($env:Path -split ";") | Where-Object { $_ -and $_.TrimEnd("\") -ine $binDir.TrimEnd("\") })) -join ";"
+
+    # A new terminal searches the system PATH before the user's: say so if another perhaps is there.
+    $machine = @([Environment]::GetEnvironmentVariable("Path", "Machine") -split ";" | Where-Object { $_ })
+    $other = $machine | ForEach-Object { Join-Path $_ "perhaps.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($other) { Write-Host "Note: another perhaps in the system PATH runs first: $other. Remove it (it needs admin)." }
 
     # --- 6. Claude Code plugin --------------------------------------------------------------------
     if ($env:PERHAPS_SKIP_PLUGIN -eq "1") { Write-Host "Skipped the Claude Code plugin (PERHAPS_SKIP_PLUGIN=1)."; return }
@@ -126,41 +179,40 @@ function Install-Perhaps {
         Fail "perhaps.exe is installed, but Claude Code isn't, and Perhaps runs inside it." "irm https://claude.ai/install.ps1 | iex"
     }
 
-    $markets = @()
-    try { $markets = @((& $claude plugin marketplace list --json 2>$null) -join "`n" | ConvertFrom-Json) } catch {}
+    $markets = Get-Marketplaces $claude
     # The older zip install added a local marketplace called "perhaps". Remove it so every hook doesn't
     # run twice, unless it's a git clone (someone working on Perhaps itself): then only say so.
     $old = $markets | Where-Object { $_.name -eq "perhaps" -and $_.source -eq "directory" } | Select-Object -First 1
     if ($old) {
-        if (Test-Path (Join-Path $old.path ".git")) {
+        if ($old.path -and (Test-Path (Join-Path $old.path ".git"))) {
             Write-Host "Note: perhaps@perhaps from $($old.path) is installed too. Keep only one:"
             Write-Host "  claude plugin uninstall perhaps@perhaps"
         } else {
-            & $claude plugin uninstall perhaps@perhaps 2>$null | Out-Null
-            & $claude plugin marketplace remove perhaps 2>$null | Out-Null
+            Invoke-Quiet $claude plugin uninstall perhaps@perhaps | Out-Null
+            Invoke-Quiet $claude plugin marketplace remove perhaps | Out-Null
             Write-Host "Removed the older Perhaps plugin (from the zip)."
         }
     }
 
     if ($markets | Where-Object { $_.name -eq $market }) {
-        & $claude plugin marketplace update $market 2>&1 | Out-Null
+        Invoke-Quiet $claude plugin marketplace update $market | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail "Couldn't update the Perhaps plugin marketplace." "claude plugin marketplace update $market" }
         Write-Host "Updated the plugin marketplace."
     } else {
-        $out = (& $claude plugin marketplace add $repo 2>&1) -join " "
+        $out = (Invoke-Quiet $claude plugin marketplace add $repo) -join " "
         if ($LASTEXITCODE -ne 0) { Fail "Couldn't add the Perhaps plugin marketplace: $out" "claude plugin marketplace add $repo" }
         Write-Host "Added the plugin marketplace."
     }
 
-    $out = (& $claude plugin install "perhaps@$market" 2>&1) -join " "
+    $out = (Invoke-Quiet $claude plugin install "perhaps@$market") -join " "
     if ($LASTEXITCODE -eq 0) { Write-Host "Installed the plugin." }
     else {
-        & $claude plugin update "perhaps@$market" 2>&1 | Out-Null
+        Invoke-Quiet $claude plugin update "perhaps@$market" | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail "Couldn't install the Claude Code plugin: $out" "claude plugin install perhaps@$market" }
         Write-Host "Updated the plugin."
     }
 
-    & $exe doctor --quiet 2>&1 | Out-Null
+    Invoke-Quiet $exe doctor --quiet | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "Some checks didn't pass. Run:  perhaps doctor" }
 
     Write-Host "`nDone. Perhaps is installed.`n" -ForegroundColor Green
