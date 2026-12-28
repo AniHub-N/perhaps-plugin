@@ -202,13 +202,22 @@ else
   say "Added the plugin marketplace."
 fi
 
-if OUT="$("$CLAUDE" plugin install "perhaps@$MARKETPLACE" 2>&1)"; then
-  say "Installed the plugin."
-elif "$CLAUDE" plugin update "perhaps@$MARKETPLACE" >/dev/null 2>&1; then
-  say "Updated the plugin."
-else
-  fail "Couldn't install the Claude Code plugin: $OUT" "claude plugin install perhaps@$MARKETPLACE"
-fi
+# `claude plugin install` succeeds without changing anything when the plugin is already there (it only
+# mentions a newer version), so an already-installed plugin is updated instead.
+# >>> install_plugin
+install_plugin() {
+  if OUT="$("$CLAUDE" plugin install "perhaps@$MARKETPLACE" 2>&1)"; then
+    if ! printf '%s' "$OUT" | grep -qi "already installed"; then say "Installed the plugin."; return 0; fi
+    if UOUT="$("$CLAUDE" plugin update "perhaps@$MARKETPLACE" 2>&1)"; then say "Updated the plugin."
+    else fail "Couldn't update the Claude Code plugin: $UOUT" "claude plugin update perhaps@$MARKETPLACE"; fi
+  elif "$CLAUDE" plugin update "perhaps@$MARKETPLACE" >/dev/null 2>&1; then
+    say "Updated the plugin."
+  else
+    fail "Couldn't install the Claude Code plugin: $OUT" "claude plugin install perhaps@$MARKETPLACE"
+  fi
+}
+# <<< install_plugin
+install_plugin
 
 "$BIN" doctor --quiet >/dev/null 2>&1 || say "Some checks didn't pass. Run:  perhaps doctor"
 

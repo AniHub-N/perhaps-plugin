@@ -64,6 +64,19 @@ function Remove-OldUvInstall {
         Write-Host "Skipped removing an older uv install ($_). Carrying on."
     }
 }
+# `claude plugin install` succeeds without changing anything when the plugin is already there (it only
+# mentions a newer version), so an already-installed plugin is updated instead. Fail is the
+# installer's own (it stops the install with the fix).
+function Install-Plugin($claude, $market) {
+    $out = (Invoke-Quiet $claude plugin install "perhaps@$market") -join " "
+    if ($LASTEXITCODE -eq 0 -and $out -notmatch "already installed") { return "Installed the plugin." }
+    $uout = (Invoke-Quiet $claude plugin update "perhaps@$market") -join " "
+    if ($LASTEXITCODE -ne 0) {
+        if ($out -match "already installed") { Fail "Couldn't update the Claude Code plugin: $uout" "claude plugin update perhaps@$market" }
+        Fail "Couldn't install the Claude Code plugin: $out" "claude plugin install perhaps@$market"
+    }
+    return "Updated the plugin."
+}
 # <<< helpers
 
 # Everything is inside a function so a failure returns instead of closing the window (`irm | iex`
@@ -204,13 +217,7 @@ function Install-Perhaps {
         Write-Host "Added the plugin marketplace."
     }
 
-    $out = (Invoke-Quiet $claude plugin install "perhaps@$market") -join " "
-    if ($LASTEXITCODE -eq 0) { Write-Host "Installed the plugin." }
-    else {
-        Invoke-Quiet $claude plugin update "perhaps@$market" | Out-Null
-        if ($LASTEXITCODE -ne 0) { Fail "Couldn't install the Claude Code plugin: $out" "claude plugin install perhaps@$market" }
-        Write-Host "Updated the plugin."
-    }
+    Write-Host (Install-Plugin $claude $market)
 
     Invoke-Quiet $exe doctor --quiet | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "Some checks didn't pass. Run:  perhaps doctor" }
