@@ -1,7 +1,7 @@
 # Perhaps
 
-A live, plain-English map of your project, and a check of every Claude Code change against it.
-Your own Claude Code does the AI work: no API key.
+A plain-English map of your project, and a check of every change your AI coding agent makes against it.
+Available first for Claude Code. Your own Claude Code does the AI work: no API key.
 
 ## Install
 

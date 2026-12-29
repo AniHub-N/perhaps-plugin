@@ -1,7 +1,7 @@
 {
   "name": "perhaps",
-  "description": "A live map of your project, and a check of every coding-agent change against it. Your own Claude Code does the AI work: no API key.",
+  "description": "A plain-English map of your project, and a check of every change your AI coding agent makes against it. Available first for Claude Code. Your own Claude Code does the AI work: no API key.",
   "version": "0.1.2",
   "author": { "name": "Perhaps" },
-  "keywords": ["codebase-map", "architecture", "code-review", "onboarding"]
+  "keywords": ["codebase-map", "architecture", "code-review", "onboarding", "claude-code", "claude-code-plugin", "claude-code-plugins"]
 }

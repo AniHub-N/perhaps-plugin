@@ -1,6 +1,6 @@
 {
   "name": "perhaps-plugin",
   "owner": { "name": "Perhaps" },
-  "metadata": { "description": "A live map of your project, and a check of every coding-agent change against it" },
+  "metadata": { "description": "A plain-English map of your project, and a check of every change your AI coding agent makes against it. Available first for Claude Code." },
   "plugins": [{ "name": "perhaps", "source": "./plugin" }]
 }
